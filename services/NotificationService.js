@@ -707,7 +707,13 @@ class NotificationService {
       } else if (data.type === 'guardian' || data.type === 'unregistered') {
         navigation.navigate('unregistered');
       } else {
-        navigation.navigate('notification');
+        // For unknown or unspecified notification payloads we avoid
+        // automatically navigating to the notifications list. This
+        // prevents the app from switching screens unexpectedly when
+        // resumed from background. If you want to open the notifications
+        // screen from a notification make sure the server includes
+        // an explicit `type` that we handle above (or `open_notifications: true`).
+        console.log('[NotificationService] No navigation action for notification payload', data);
       }
     });
   }
