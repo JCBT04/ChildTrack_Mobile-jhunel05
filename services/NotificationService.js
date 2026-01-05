@@ -8,6 +8,8 @@ const BACKEND_URL = "https://childtrack-backend.onrender.com";
 const POLLING_INTERVAL = 30000; // 30 seconds (changed from 5)
 const LAST_CHECK_KEY = 'notification_last_check';
 const NOTIFIED_KEY = 'notification_notified_items';
+const PUSH_TOKEN_KEY = 'push_token_expo';
+const DEVICE_REGISTER_ENDPOINT = `${BACKEND_URL}/api/devices/register/`;
 
 // Configure notification handler
 Notifications.setNotificationHandler({
@@ -113,6 +115,13 @@ class NotificationService {
         return false;
       }
 
+      // Register push token so server can send remote push notifications
+      try {
+        await this.registerPushToken();
+      } catch (regErr) {
+        console.warn('[NotificationService] registerPushToken failed', regErr);
+      }
+
       await this.setupAndroidChannel();
       
       // Load last check times
@@ -126,6 +135,62 @@ class NotificationService {
     } catch (error) {
       console.error('[NotificationService] Initialization error:', error);
       return false;
+    }
+  }
+
+  // Register Expo push token and send to backend (so remote pushes work when app is closed)
+  async registerPushToken() {
+    try {
+      if (!Device.isDevice) {
+        console.warn('[NotificationService] registerPushToken: not a physical device');
+        return null;
+      }
+
+      // Try to reuse stored token
+      const stored = await AsyncStorage.getItem(PUSH_TOKEN_KEY);
+      if (stored) {
+        this.pushToken = stored;
+      }
+
+      // If we already have a token, still attempt to refresh/send to backend
+      const pushTokenResponse = await Notifications.getExpoPushTokenAsync();
+      const token = (pushTokenResponse && pushTokenResponse.data) ? pushTokenResponse.data : pushTokenResponse;
+      if (!token) {
+        console.warn('[NotificationService] Failed to obtain push token');
+        return null;
+      }
+
+      this.pushToken = token;
+      await AsyncStorage.setItem(PUSH_TOKEN_KEY, token);
+      console.log('[NotificationService] Obtained push token:', token);
+
+      // Send token to backend so it can target pushes to this device. Backend endpoint
+      // may vary — adjust DEVICE_REGISTER_ENDPOINT as needed. We include Authorization
+      // header if a token is available in AsyncStorage.
+      try {
+        const authToken = await AsyncStorage.getItem('token');
+        const headers = { 'Content-Type': 'application/json' };
+        if (authToken) headers['Authorization'] = `Token ${authToken}`;
+
+        await fetch(DEVICE_REGISTER_ENDPOINT, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            token,
+            platform: Platform.OS,
+            // optional metadata your backend may expect
+            device_name: Device.modelName || 'unknown',
+          }),
+        });
+        console.log('[NotificationService] Sent push token to backend');
+      } catch (e) {
+        console.warn('[NotificationService] Failed to send push token to backend', e);
+      }
+
+      return token;
+    } catch (error) {
+      console.error('[NotificationService] registerPushToken error:', error);
+      return null;
     }
   }
 

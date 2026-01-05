@@ -21,6 +21,7 @@ import { ThemeProvider } from "./components/ThemeContext";
 import Profile from './screens/profile';
 import ChangePass from './screens/changepass';
 import NotificationService from './services/NotificationService';
+import OfflineSync from './services/OfflineSync';
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
@@ -64,6 +65,14 @@ export default function App() {
     };
 
     initNotifications();
+    // Flush any pending offline avatar uploads regardless of notifications
+    (async () => {
+      try {
+        await OfflineSync.flushPendingAvatars();
+      } catch (e) {
+        console.warn('[App] flushPendingAvatars failed', e);
+      }
+    })();
 
     // Handle Android hardware back button to avoid accidental app exit
     const backAction = () => {

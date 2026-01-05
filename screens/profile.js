@@ -22,6 +22,9 @@ import { useTheme } from "../components/ThemeContext";
 const DEFAULT_RENDER_BACKEND_URL = "https://childtrack-backend.onrender.com/";
 const BACKEND_URL = DEFAULT_RENDER_BACKEND_URL.replace(/\/$/, "");
 
+import * as FileSystem from 'expo-file-system';
+import OfflineSync from '../services/OfflineSync';
+
 // Predefined avatar options
 const AVATAR_OPTIONS = [
   { id: 1, icon: "person-circle", color: "#3498db", label: "Blue", kind: 'icon' },
@@ -139,6 +142,17 @@ const Profile = ({ navigation, route }) => {
 
     return [];
   };
+
+  useEffect(() => {
+    // Attempt to flush any pending avatar uploads when Profile mounts
+    (async () => {
+      try {
+        await OfflineSync.flushPendingAvatars();
+      } catch (e) {
+        console.warn('[Profile] flushPendingAvatars failed', e);
+      }
+    })();
+  }, []);
 
   const fetchParent = async ({ skipLoading = false } = {}) => {
     if (!skipLoading) setLoading(true);
@@ -337,6 +351,53 @@ const Profile = ({ navigation, route }) => {
       try { json = text ? JSON.parse(text) : null; } catch (e) { }
 
       if (!xhrResult.ok) {
+        // Try fallback: convert to base64 and PATCH as JSON (server supports `photo_base64`).
+        console.warn('[Profile] Form upload failed, attempting base64 fallback', xhrResult.status);
+        try {
+          const b64 = await OfflineSync.uriToBase64(uri);
+          if (b64) {
+            const payload = { photo_base64: `data:${mime};base64,${b64}` };
+            const fallbackResp = await fetch(endpoint, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...(headers || {}) }, body: JSON.stringify(payload) });
+            if (fallbackResp.ok) {
+              const json2 = await fallbackResp.json();
+              const avatarField = json2?.avatar_url || json2?.avatar;
+              const avatarUrlRaw = avatarField ? (avatarField.startsWith('http') ? avatarField : `${avatarField}`) : imageUri;
+              const avatarUrl = normalizeImageUrl(avatarUrlRaw);
+              setProfile((prev) => ({ ...prev, image: avatarUrl, avatarType: 'uploaded', avatarPreset: null }));
+              await AsyncStorage.setItem(`avatar_type_${profile.id}`, 'uploaded');
+              await AsyncStorage.removeItem(`avatar_preset_${profile.id}`);
+              try {
+                const stored = await AsyncStorage.getItem('parent');
+                const parsed = stored ? JSON.parse(stored) : {};
+                const merged = { ...parsed, avatar_url: avatarField || parsed.avatar_url };
+                await AsyncStorage.setItem('parent', JSON.stringify(merged));
+              } catch (e) { console.warn('[Profile] Failed to update cached parent', e); }
+              setPendingAvatar(null);
+              setAvatarModalVisible(false);
+              setModalVisible(false);
+              Alert.alert('Success', 'Profile picture updated (fallback)');
+              return;
+            }
+          }
+        } catch (e) {
+          console.warn('[Profile] Base64 fallback failed', e);
+        }
+
+        // If fallback also failed, queue for later when server is reachable.
+        try {
+          const b64 = await OfflineSync.uriToBase64(uri);
+          if (b64) {
+            await OfflineSync.addPendingAvatar({ parentId: profile.id, base64: `data:${mime};base64,${b64}`, mime });
+            Alert.alert('Saved', 'Avatar will be uploaded when the server is available');
+            setPendingAvatar(null);
+            setAvatarModalVisible(false);
+            setModalVisible(false);
+            return;
+          }
+        } catch (e) {
+          console.warn('[Profile] Failed to queue pending avatar', e);
+        }
+
         Alert.alert('Error', `Avatar upload failed (${xhrResult.status})`);
         return;
       }
